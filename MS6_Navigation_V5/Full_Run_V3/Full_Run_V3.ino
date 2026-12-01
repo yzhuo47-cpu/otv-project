@@ -48,7 +48,7 @@ const int PING_GAP_MS = 60;      // minimum time between two ultrasonic readings
 const float SAFETY_CM = 14;      // backup emergency stop: something this close ahead -> stop and wait (max ~15: column 2 is ~20 cm ahead at the lane change)
 
 // ===== Limbo and goal zone (Nav3; m, from Arena Details) =====
-const float LIMBO_Y   = 1.5;    // center of the limbo opening (22 cm side walls leave y = 1.22 to 1.78)
+const float LIMBO_Y   = 1.55;    // center of the limbo opening (22 cm side walls leave y = 1.22 to 1.78)
 const float DEST_X    = 3.7;    // stop line: middle of the goal zone (3.4-4.0)
 const float BLIND_MAX = 0.40;   // farthest we keep driving while the marker is hidden
 
