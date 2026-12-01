@@ -23,7 +23,7 @@ const float FRONT      = 0.10;   // OTV center to the ultrasonic sensor
 const float MISSION_X        = 0.5;   // x of both spots
 const float MISSION_Y_TOP    = 1.5;   // spot A
 const float MISSION_Y_BOTTOM = 0.5;   // spot B
-const float SIDE_DIST        = 0.35;  // OTV center parks this far from the site center (tune for 150 mm)
+const float SIDE_DIST        = 0.30;  // OTV center parks this far from the site center (tune for 150 mm)
 
 // ===== Obstacles (Nav2; m, from Arena Details) =====
 const float OBS_DEPTH = 0.20;             // obstacle size along x (0.2 m x 0.5 m boxes)
