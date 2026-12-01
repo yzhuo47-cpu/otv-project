@@ -16,7 +16,7 @@ const int ECHO = 11;
 const float ARM_REACH  = 0.14;   // OTV center to farthest point of the arm/scoop (arm on the right, measured)
 const float HALF_WIDTH = 0.115;  // OTV center to outside of the left wheels
 const float TURN_R     = 0.17;   // OTV center to farthest wheel corner = room needed to turn in place
-const float FRONT      = 0.10;   // OTV center to the ultrasonic sensor
+const float FRONT      = 0.12;   // OTV center to the ultrasonic sensor
 
 // ===== Mission site (m, from Arena Details) =====
 // The OTV starts on spot A (top) or B (bottom); the site is always on the other spot.
