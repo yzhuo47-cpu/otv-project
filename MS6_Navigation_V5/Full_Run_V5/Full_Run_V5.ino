@@ -13,7 +13,7 @@ const int TRIG = 12;
 const int ECHO = 11;
 
 // ===== OTV size (m): arm measured on the real OTV, the rest from the MS3 CAD =====
-const float ARM_REACH  = 0.14;   // OTV center to farthest point of the arm/scoop (arm on the right, measured)
+const float ARM_REACH  = 0.16;   // OTV center to farthest point of the arm/scoop (arm on the right, measured)
 const float HALF_WIDTH = 0.115;  // OTV center to outside of the left wheels
 const float TURN_R     = 0.17;   // OTV center to farthest wheel corner = room needed to turn in place
 const float FRONT      = 0.12;   // OTV center to the ultrasonic sensor
