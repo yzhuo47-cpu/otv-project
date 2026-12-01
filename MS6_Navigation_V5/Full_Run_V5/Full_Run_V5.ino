@@ -61,7 +61,7 @@ const int L_EN = 5,  L_IN3 = 7, L_IN4 = 6;   // left motors: speed (PWM), direct
 
 // ===== Driving =====
 const int   DRIVE_SPEED = 200;   // PWM 0-255 when driving forward
-const int   TURN_SPEED  = 170;   // PWM 0-255 when turning in place
+const int   TURN_SPEED  = 200;   // PWM 0-255 when turning in place
 const float TURN_TOL    = 0.05;  // rad (~3 deg): a turn is done when the error is smaller than this
 const float BIG_ERR     = 0.50;  // rad (~30 deg): bigger heading error -> stop and turn in place first
 const float K_HEADING   = 100;   // steering strength: PWM change per rad of heading error
