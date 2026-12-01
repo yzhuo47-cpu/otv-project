@@ -44,7 +44,7 @@ const float MIN_SCAN_CM = 25;    // at the scan point a box ahead must be at lea
 const float CLEAR_CM = 60;       // gap check: column 2 is ~20 cm ahead if blocked; nothing within 60 cm = lane open
 const int REPORT_MS = 500;       // print the ultrasonic reading on the Vision System page at most this often
 const int PING_GAP_MS = 60;      // minimum time between two ultrasonic readings (HC-SR04 datasheet)
-const float SAFETY_CM = 12;      // backup emergency stop: something this close ahead -> stop and wait (max ~15: column 2 is ~20 cm ahead at the lane change)
+const float SAFETY_CM = 14;      // backup emergency stop: something this close ahead -> stop and wait (max ~15: column 2 is ~20 cm ahead at the lane change)
 
 // ===== Limbo and goal zone (Nav3; m, from Arena Details) =====
 const float LIMBO_Y   = 1.5;    // center of the limbo opening (22 cm side walls leave y = 1.22 to 1.78)
