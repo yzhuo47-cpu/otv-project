@@ -4,7 +4,7 @@
 #include <Arduino_FreeRTOS.h>   // R4: the ENES100 library runs WiFi as a FreeRTOS task
 
 // ===== Settings: check before uploading =====
-const int MARKER_ID = 205;    // ArUco ID on our OTV (must appear in the Vision System's "Seen markers")
+const int MARKER_ID = 147;    // ArUco ID on our OTV (must appear in the Vision System's "Seen markers")
 const int ROOM      = 1201;   // room of the Vision System we connect to
 const float MARKER_BACK = 0.06;  // m: marker center is this far behind the OTV center (toward the rear)
 
