@@ -138,7 +138,7 @@ bool nav2() {
 
   // 1. Move to the nearest lane, face +x, and drive to the scan point in front of column 1
   int lane = nearestLane(y);
-  moveToY(laneY(lane), x);
+  moveToY(laneY(lane), 1.0); //Replaced x with 1.0
   turnTo(0);
   driveLaneUntil(lane, SCAN_X, 0);
 
