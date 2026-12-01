@@ -21,8 +21,8 @@ const float FRONT      = 0.10;   // OTV center to the ultrasonic sensor
 // ===== Mission site (m, from Arena Details) =====
 // The OTV starts on spot A (top) or B (bottom); the site is always on the other spot.
 const float MISSION_X        = 0.5;   // x of both spots
-const float MISSION_Y_TOP    = 1.5;   // spot A
-const float MISSION_Y_BOTTOM = 0.5;   // spot B
+const float MISSION_Y_TOP    = 1.75;   // spot A
+const float MISSION_Y_BOTTOM = 0.25;   // spot B
 const float SIDE_DIST        = 0.35;  // OTV center parks this far from the site center (tune for 150 mm)
 const float POINT_TOL        = 0.05;  // within 5 cm of the parking spot counts as arrived
 
