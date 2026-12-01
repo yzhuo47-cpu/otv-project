@@ -29,7 +29,7 @@ const float SIDE_DIST        = 0.30;  // OTV center parks this far from the site
 const float OBS_DEPTH = 0.20;             // obstacle size along x (0.2 m x 0.5 m boxes)
 const float LANES[3] = {0.5, 1.0, 1.5};   // center y of the 3 obstacle rows (lane 0, 1, 2)
 const float COL1_X = 1.5, COL2_X = 2.3;  // center x of the 2 obstacle columns
-const float COL_SPLIT = (COL1_X + COL2_X) / 2 - OBS_DEPTH / 2;   // 1.8: between the two front faces (1.4, 2.2)
+const float COL_SPLIT = (COL1_X + COL2_X) / 2 - OBS_DEPTH;   // 1.8: between the two front faces (1.4, 2.2)
 const float SCAN_X = 0.90;                // where lanes are checked: after the landing zone, ~50 cm before column 1
 const float SCAN_ROOM = 0.45;             // keep the OTV center this far from a column 1 box while scanning
 const float PAST_OBSTACLES_X = 2.9;       // finish line: in the open zone (2.8-3.4), past column 2 (ends at 2.4)
