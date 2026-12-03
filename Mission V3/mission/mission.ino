@@ -32,7 +32,7 @@ const int ARM_BACK = ARM_TOUCH - 25;  // MODE 2 only: higher, so the bucket stay
 
 // Bucket angles, measured with the servo test
 const int BUCKET_HOLD = 90;   // holds the bean: CHECK the bean stays in at this angle
-const int BUCKET_SCOOP = 15;  // measured: scoops substrate, the bean drops into the hole
+const int BUCKET_SCOOP = 5;  // measured: scoops substrate, the bean drops into the hole
 const int BUCKET_DUMP = 130;  // measured: pours the scooped orzo back over the bean
 
 // IR, from our calibration: orzo reads about 19-21, rocks about 23-25
