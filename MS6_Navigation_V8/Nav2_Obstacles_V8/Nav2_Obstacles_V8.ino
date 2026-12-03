@@ -1,0 +1,455 @@
+// MS6 Nav 2 (V8): drive completely past the three obstacles (two boxes and the rumbles, all avoided).
+// The OTV first checks all 3 lanes with the ultrasonic, then plans one lane change between the columns.
+#include "Enes100.h"
+#include <Arduino_FreeRTOS.h>   // R4: the ENES100 library runs WiFi as a FreeRTOS task
+
+// ===== Settings: check before uploading =====
+const int MARKER_ID = 205;    // ArUco ID on our OTV (must appear in the Vision System's "Seen markers")
+const int ROOM      = 1201;   // room of the Vision System we connect to
+const float MARKER_BACK = 0.06;  // m: marker center is this far behind the OTV center (toward the rear)
+
+// ===== Ultrasonic sensor (HC-SR04, front center, facing forward) =====
+const int TRIG = 12;
+const int ECHO = 11;
+
+// ===== OTV size (m): arm measured on the real OTV, the rest from the MS3 CAD =====
+const float ARM_REACH  = 0.14;   // OTV center to farthest point of the arm/scoop (arm on the right, measured)
+const float HALF_WIDTH = 0.115;  // OTV center to outside of the left wheels
+const float TURN_R     = 0.17;   // OTV center to farthest wheel corner = room needed to turn in place
+const float FRONT      = 0.10;   // OTV center to the ultrasonic sensor
+
+// ===== Arena (m, from Arena Details) =====
+const float OBS_DEPTH = 0.20;             // obstacle size along x (0.2 m x 0.5 m boxes)
+const float LANES[3] = {0.5, 1.0, 1.5};   // center y of the 3 obstacle rows (lane 0, 1, 2)
+const float COL1_X = 1.5, COL2_X = 2.3;  // center x of the 2 obstacle columns
+const float COL_SPLIT = (COL1_X + COL2_X) / 2 - OBS_DEPTH / 2;   // 1.8: between the two front faces (1.4, 2.2)
+const float SCAN_X = 0.90;                // where lanes are checked: after the landing zone, ~50 cm before column 1
+const float SCAN_ROOM = 0.45;             // keep the OTV center this far from a column 1 box while scanning
+const float PAST_OBSTACLES_X = 2.9;       // a hit before this is an obstacle (column 2 ends at 2.4); farther = limbo, log or wall
+const float LANE_TOL  = 0.03;             // within 3 cm of a lane line counts as in the lane (driving between obstacles)
+const float SCAN_TOL  = 0.06;             // scanning only needs the OTV roughly in each lane / at the scan point
+const float NAV2_END_X = 2.8;             // Nav2 ends here: the OTV's rear is about 25 cm past column 2 (ends at 2.4)
+const float LOOKAHEAD = 0.3;              // steer toward a point 0.3 m ahead on the line (corrects drift quickly)
+
+// Arm reaches ARM_REACH to the right, wheels HALF_WIDTH to the left: shifting left by half the
+// difference leaves the same room on both sides inside a 0.5 m lane
+const float LANE_SHIFT = (ARM_REACH - HALF_WIDTH) / 2;
+
+const float MIN_SCAN_CM = 25;    // at the scan point a box ahead must be at least this far, or we back up before turning
+const float CLEAR_CM = 60;       // gap check: column 2 is ~20 cm ahead if blocked; nothing within 60 cm = lane open
+const int REPORT_MS = 500;       // print the ultrasonic reading on the Vision System page at most this often
+const int PING_GAP_MS = 60;      // minimum time between two ultrasonic readings (HC-SR04 datasheet)
+const float SAFETY_CM = 12;      // backup emergency stop: something this close ahead -> stop and wait (max ~15: column 2 is ~20 cm ahead at the lane change)
+
+// ===== L298N pins (same wiring as MS5) =====
+const int R_EN = 10, R_IN1 = 9, R_IN2 = 8;   // right motors: speed (PWM), direction, direction
+const int L_EN = 5,  L_IN3 = 7, L_IN4 = 6;   // left motors: speed (PWM), direction, direction
+
+// ===== Driving =====
+const int   DRIVE_SPEED = 200;   // PWM 0-255 when driving forward
+const int   TURN_SPEED  = 170;   // PWM 0-255 when turning in place
+const float TURN_TOL    = 0.05;  // rad (~3 deg): precise turn (before ultrasonic checks, arm facing the site)
+const float LOOSE_TOL   = 0.15;  // rad (~9 deg): enough before driving, because steering fixes the rest
+const float BIG_ERR     = 0.50;  // rad (~30 deg): bigger heading error -> stop and turn in place first
+const float K_HEADING   = 100;   // steering strength: PWM change per rad of heading error
+const float K_TRIM      = 50;    // how fast the left/right motor difference is learned (PWM per rad per s)
+const float TRIM_START  = 0;     // starting motor difference: copy the "motor trim" a run prints at the end
+
+// ===== Camera timing: the R4 library gets a new position only every 250 ms (plus network delay) =====
+const int   SETTLE_MS = 500;    // after stopping, wait this long so the position shows where we stopped
+const float APPROACH  = 0.15;   // m: drive normally until this close to a stop point, then finish with nudges
+float turnRate  = 1.5;    // rad/s at TURN_SPEED: starts high (so the first burst is short), then measured
+bool turnKnown   = false;  // true once turnRate has been measured on a real turn
+float driveRate = 0.25;   // m/s at DRIVE_SPEED: starts high (so the first nudge is short), then measured
+
+float x, y, theta;   // latest OTV center position (m) and heading (rad)
+float trim = TRIM_START;   // learned left/right motor difference (PWM), so the OTV drives straight
+bool moved = true;   // has the OTV moved since the last look()? (if not, its position is already fresh)
+float hitX[3];       // x where the ultrasonic saw something in each lane (99 = nothing)
+
+void setup() {
+  // Motor and trigger pins are outputs, echo is an input; motors off until ready
+  pinMode(R_EN, OUTPUT); pinMode(R_IN1, OUTPUT); pinMode(R_IN2, OUTPUT);
+  pinMode(L_EN, OUTPUT); pinMode(L_IN3, OUTPUT); pinMode(L_IN4, OUTPUT);
+  pinMode(TRIG, OUTPUT); pinMode(ECHO, INPUT);
+  stopMotors();
+
+  // Connect over the R4's built-in Wi-Fi (waits until connected), then wait until the camera sees our marker
+  Enes100.begin("The Harvesters", SEED, MARKER_ID, ROOM);
+  while (!readPose()) {}
+  Enes100.println("Nav2: start obstacles");
+
+  readDistanceCM();   // first ultrasonic reading is printed before moving: shows whether the sensor works
+
+  // 1. Scan order: the middle lane first, then the start row (the rumbles are never in the start row, so
+  //    it always has a box), and the last lane only if needed. Nav1 parks ~15 cm from y = 1, next to the site,
+  //    which is on the other spot from the start: parked below y = 1 -> we started on top (row 2), above -> at
+  //    the bottom (row 0). Placed on a start spot instead (y far from 1): that spot is the start.
+  bool atPark = fabs(y - 1.0) < 0.3;
+  int startRow = atPark ? ((y < 1.0) ? 2 : 0) : ((y > 1.0) ? 2 : 0);
+  int order[3] = {1, startRow, 2 - startRow};
+  //    From Nav1's parking spot the middle lane is only ~15 cm to the side: drive onto it diagonally on the
+  //    way to the scan point (no stop to move sideways). Farther away: move sideways first.
+  if (fabs(laneY(order[0]) - y) > 0.25) moveToY(laneY(order[0]), x, SCAN_TOL);
+  driveTo(SCAN_X - APPROACH, laneY(order[0]), 0.08);
+  driveLaneUntil(order[0], SCAN_X, 0, SCAN_TOL);
+
+  // 2. Check the lanes before entering the obstacles (plan first, then drive)
+  scanLanes(order);
+
+  // 3. Which column blocks each lane? Columns are fixed (x = 1.5 and 2.3), so a hit before COL_SPLIT
+  //    is column 1 and a hit before PAST_OBSTACLES_X is column 2 (the limbo, log and wall are farther).
+  int col[3];          // 1 or 2 = column of this lane's obstacle, 0 = nothing seen
+  int n1 = 0, n2 = 0;  // how many obstacles we saw in column 1 and column 2
+  for (int i = 0; i < 3; i++) {
+    if (hitX[i] < COL_SPLIT) col[i] = 1;
+    else if (hitX[i] < PAST_OBSTACLES_X) col[i] = 2;
+    else col[i] = 0;
+    if (col[i] == 1) n1++;
+    if (col[i] == 2) n2++;
+  }
+  if (n1 + n2 < 2) {   // the two boxes are always visible, so fewer hits means a sensor problem
+    Enes100.println("Nav2: saw fewer than 2 obstacles, check the ultrasonic");
+    return;
+  }
+
+  // How far the real columns are from the official x (obstacles placed off, or camera error):
+  // every hit is a column's front face, so average the differences. The lane change moves with it.
+  float shift = 0;
+  for (int i = 0; i < 3; i++) {
+    if (col[i] == 1) shift += hitX[i] - (COL1_X - OBS_DEPTH / 2);
+    if (col[i] == 2) shift += hitX[i] - (COL2_X - OBS_DEPTH / 2);
+  }
+  shift = constrain(shift / (n1 + n2), -0.25f, 0.25f);
+  Enes100.println("Nav2: columns are", shift * 100, "cm from the official x");
+
+  // 4. Arena rules: one obstacle per row, two in one column and one in the other. The rumbles are low,
+  //    so the ultrasonic may miss them: a lane with no hit (or skipped) is the rumbles lane. If both boxes are in the
+  //    same column, the rumbles must be in the other one. If not, we don't know where the rumbles are,
+  //    so that lane stays 0 and is never used.
+  for (int i = 0; i < 3; i++) {
+    if (col[i] == 0 && n1 == 2) col[i] = 2;
+    if (col[i] == 0 && n2 == 2) col[i] = 1;
+  }
+
+  // 5. Every lane is blocked once, so switch lanes once in the gap between the columns:
+  //    start in a lane blocked at column 2 (open at column 1), switch to one blocked at column 1
+  //    (open at column 2). Pick the pair of lanes closest together.
+  int first = -1, second = -1;
+  for (int a = 0; a < 3; a++) {
+    for (int b = 0; b < 3; b++) {
+      if (col[a] != 2 || col[b] != 1) continue;
+      if (first < 0 || abs(a - b) < abs(first - second)) { first = a; second = b; }
+    }
+  }
+  if (first < 0) {   // readings don't fit the arena rules: stop instead of guessing
+    Enes100.println("Nav2: no path found, check the ultrasonic");
+    return;
+  }
+
+  // Where to switch lanes. Moving sideways, the arm points along x (forward when moving up, backward when
+  // moving down). Give that side room for the arm (or the wheel corners if bigger), the other side TURN_R.
+  float edge1 = COL1_X + OBS_DEPTH / 2 + shift;   // back face of column 1 (1.6 if placed exactly)
+  float face2 = COL2_X - OBS_DEPTH / 2 + shift;   // front face of column 2 (2.2 if placed exactly)
+  float armRoom = max(ARM_REACH, TURN_R);
+  float crossX;
+  if (second > first) crossX = (edge1 + TURN_R + face2 - armRoom) / 2;   // moving up: arm points forward
+  else                crossX = (edge1 + armRoom + face2 - TURN_R) / 2;   // moving down: arm points back
+  if (face2 - edge1 < armRoom + TURN_R) Enes100.println("Nav2: WARNING gap too small for the arm");
+  float crossCM = (face2 - crossX - FRONT) * 100;   // what the ultrasonic reads at that point if column 2 blocks this lane
+
+  // 6. Drive lane "first" to the gap, then move sideways to lane "second"
+  Enes100.println("Nav2: lane", first, "then", second);
+  moveToY(laneY(first), SCAN_X, LANE_TOL);   // exact (3 cm, 3 deg) from here on: this is where the obstacles are
+  turnTo(0, TURN_TOL);
+  driveLaneUntil(first, crossX, crossCM, LANE_TOL);   // stops by the column 2 obstacle ahead if it sees it
+  crossX = x;                               // hold the x where we really stopped while moving sideways
+  moveToY(laneY(second), crossX, LANE_TOL);
+  turnTo(0, TURN_TOL);
+
+  // 7. Check again in the gap: column 2 is only ~20 cm ahead here, so the ultrasonic sees it clearly.
+  //    If this lane is blocked after all, try the third lane, but only if the scan saw it blocked at
+  //    column 1 (then column 2 is open; a lane that might hide the rumbles is never tried).
+  if (!clearAhead()) {
+    int third = 3 - first - second;
+    Enes100.println("Nav2: lane", second, "is blocked at column 2");
+    if (col[third] != 1) { Enes100.println("Nav2: no safe lane left, stopping"); return; }
+    moveToY(laneY(third), crossX, LANE_TOL);
+    turnTo(0, TURN_TOL);
+    if (!clearAhead()) { Enes100.println("Nav2: lane", third, "is blocked too, stopping"); return; }
+    second = third;
+  }
+
+  // 8. Column 2 is open ahead: drive past it without stopping exactly. Later if the columns are farther
+  //    than planned (so Nav3 has room to turn), but never past PAST_OBSTACLES_X (room before the limbo).
+  Enes100.println("Nav2: lane", second, "is clear, going on");
+  driveLaneUntil(second, min(NAV2_END_X + max(shift, 0.0f), PAST_OBSTACLES_X), 0, APPROACH);
+
+  stopMotors();
+  Enes100.println("Nav2: past all obstacles");
+  Enes100.println("Nav2: motor trim", trim);   // copy into TRIM_START (in every program) so the next run drives straight at once
+}
+
+void loop() {
+  stopMotors();  // all the work is in setup(); stay still afterwards
+}
+
+// y the OTV drives at in lane i (lane center shifted left for the arm)
+float laneY(int i) {
+  return LANES[i] + LANE_SHIFT;
+}
+
+
+// Stop in each lane (in this order) at SCAN_X, face +x, and record where the ultrasonic sees something
+void scanLanes(int order[3]) {
+  float scanX = SCAN_X;                                // moves back if column 1 turns out closer than planned
+  for (int k = 0; k < 3; k++) {
+    int i = order[k];
+    moveToY(laneY(i), scanX, SCAN_TOL);
+    turnTo(0, TURN_TOL);
+    while (!readPose()) {}
+    // 9 readings (middle of three medians), so bad readings can't fool the plan
+    float d = median3(medianDistanceCM(), medianDistanceCM(), medianDistanceCM());
+    hitX[i] = (d > 500) ? 99 : x + FRONT + d / 100.0;   // arena x of the hit = OTV x + sensor offset + distance
+    // Print the raw distance too, so a sensor problem is easy to spot
+    if (d > 500) Enes100.println("Nav2: lane", i, "no echo");
+    else Enes100.println("Nav2: lane", i, "dist", d, "cm, hit at x =", hitX[i]);
+    // Box closer than planned (arena or camera off): back up so the next turn can't hit it,
+    // and scan the remaining lanes SCAN_ROOM from the box that was really measured (not before x = 0.85)
+    if (d < MIN_SCAN_CM) nudge(-(MIN_SCAN_CM - d) / 100);
+    if (hitX[i] < COL_SPLIT) scanX = max(min(scanX, hitX[i] - SCAN_ROOM), 0.85f);
+
+    // After 2 lanes: if both had something in them, the 3rd lane holds the last obstacle (one per row), and
+    // the arena rules (two in one column, one in the other) say enough to plan. Skip the 3rd lane.
+    if (k == 1 && hitX[order[0]] < PAST_OBSTACLES_X && hitX[order[1]] < PAST_OBSTACLES_X) {
+      hitX[order[2]] = 99;
+      break;
+    }
+  }
+}
+
+// Drive forward along a lane (holding its line) until x reaches xEnd, then nudge to within tol of it.
+// tol = APPROACH: no exact stop needed, so just drive to xEnd and stop (no waiting, no nudges).
+// stopCM > 0: if the ultrasonic sees the obstacle ahead (near where it should be), stop when it reads stopCM
+// instead. That places the OTV by the real obstacle, even if the obstacles are placed off or the camera
+// position is off. (A far reading, like the wall behind the rumbles, is ignored. By the camera it still never
+// goes more than 10 cm past xEnd.)
+void driveLaneUntil(int lane, float xEnd, float stopCM, float tol) {
+  // 1. Drive along the lane until about APPROACH before the stop point
+  float lastD = 999;
+  while (true) {
+    if (!readPose()) continue;
+    float d = readDistanceCM();
+    if (d < SAFETY_CM) { stopMotors(); continue; }                   // emergency stop: wait while something is right ahead
+    float left = xEnd - x;                                             // still to go, by the camera
+    // By the ultrasonic, but only if two readings in a row agree (one bad reading must not end the drive early)
+    if (stopCM > 0 && d < stopCM + left * 100 + 25 && fabs(d - lastD) < 10) left = min((d - stopCM) / 100, left + 0.10f);
+    lastD = d;
+    if (left <= (tol >= APPROACH ? 0 : APPROACH)) break;
+    driveToward(atan2(laneY(lane) - y, LOOKAHEAD));                    // aim at a point ahead on the lane line
+  }
+  if (tol >= APPROACH) { stopMotors(); return; }
+  // 2. Stop, look, and nudge the rest of the way
+  look();
+  while (true) {
+    float left = xEnd - x;
+    if (stopCM > 0) {
+      float d = medianDistanceCM();
+      if (d < stopCM + left * 100 + 25) left = min((d - stopCM) / 100, left + 0.10f);
+    }
+    if (left <= tol) break;
+    while (readDistanceCM() < SAFETY_CM) stopMotors();
+    nudge(left);
+  }
+}
+
+// True if nothing is within CLEAR_CM ahead (9 readings, middle of three medians)
+bool clearAhead() {
+  float d = median3(medianDistanceCM(), medianDistanceCM(), medianDistanceCM());
+  return d > CLEAR_CM;
+}
+
+// Distance in cm: the middle of 3 readings, so a single bad reading is ignored
+float medianDistanceCM() {
+  float a = readDistanceCM();
+  float b = readDistanceCM();
+  float c = readDistanceCM();
+  return median3(a, b, c);
+}
+
+// Middle value of three numbers
+float median3(float a, float b, float c) {
+  return max(min(a, b), min(max(a, b), c));
+}
+
+// One HC-SR04 reading in cm (999 = no echo, nothing ahead)
+float readDistanceCM() {
+  // HC-SR04 needs 60 ms between readings (datasheet); faster, it misses the trigger or hears the old echo
+  static unsigned long lastPing = 0;
+  unsigned long since = millis() - lastPing;
+  if (since < PING_GAP_MS) delay(PING_GAP_MS - since);
+  lastPing = millis();
+  // On the R4 the ENES100 WiFi task (higher priority) can pause our code at any moment and make
+  // pulseIn miss the echo. Stop task switching only while timing it (interrupts keep running).
+  vTaskSuspendAll();
+  digitalWrite(TRIG, LOW);  delayMicroseconds(2);    // 10 us pulse on TRIG starts a measurement
+  digitalWrite(TRIG, HIGH); delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+  long t = pulseIn(ECHO, HIGH, 30000);               // echo time in us (30 ms timeout, about 5 m)
+  xTaskResumeAll();                                  // let the WiFi task run again
+  float cm = (t == 0) ? 999 : t * 0.0343 / 2;       // sound travels 0.0343 cm/us; divide by 2 for the round trip
+
+  // Feedback on the Vision System page while Nav2 runs: the latest reading, at most every REPORT_MS
+  static bool reported = false;          // the first reading is always printed
+  static unsigned long lastReport = 0;
+  if (!reported || millis() - lastReport >= REPORT_MS) {
+    reported = true; lastReport = millis();
+    if (t == 0) Enes100.println("Nav2: ultrasonic no echo");
+    else Enes100.println("Nav2: ultrasonic", cm, "cm");
+  }
+  return cm;
+}
+
+// Drive toward point (tx, ty) without stopping exactly: done within tol of it, or once x passes tx
+void driveTo(float tx, float ty, float tol) {
+  while (true) {
+    if (!readPose()) continue;
+    float dx = tx - x, dy = ty - y;
+    if (sqrt(dx * dx + dy * dy) <= tol || x >= tx) break;
+    driveToward(atan2(dy, dx));
+  }
+}
+
+// Move straight up or down to within tol of targetY, steering to stay at x = holdX
+void moveToY(float targetY, float holdX, float tol) {
+  look();
+  if (fabs(targetY - y) < tol) return;        // already there
+  float dir = (targetY > y) ? 1 : -1;         // +1 = up (+y), -1 = down
+  float heading = dir * PI / 2;               // face +PI/2 (up) or -PI/2 (down)
+  turnTo(heading, (tol < 0.05) ? TURN_TOL : LOOSE_TOL);   // an exact move (3 cm) also turns exactly first
+  // 1. Drive until APPROACH before targetY (aim slightly back toward holdX if we drift in x)
+  while (true) {
+    if (!readPose()) continue;
+    if ((targetY - y) * dir <= APPROACH) break;
+    driveToward(atan2(dir * LOOKAHEAD, holdX - x));
+  }
+  // 2. Stop, look, and nudge the rest of the way (or stop if we already passed it)
+  look();
+  while ((targetY - y) * dir > tol) nudge((targetY - y) * dir);
+}
+
+// Drive forward while steering toward targetAngle (rad)
+void driveToward(float targetAngle) {
+  float err = angleDiff(targetAngle, theta);   // > 0: target is to the left, < 0: to the right
+  if (fabs(err) > BIG_ERR) {                   // too far off to steer smoothly: turn in place first
+    turnTo(targetAngle, LOOSE_TOL);
+    return;
+  }
+  // If one motor is weaker, the OTV keeps pulling to one side and we keep steering the same way.
+  // Slowly add that steady correction to trim, so it drives straight instead of sitting off the line.
+  static unsigned long lastMs = 0;
+  unsigned long now = millis();
+  if (now - lastMs < 200) trim = constrain(trim + K_TRIM * err * (now - lastMs) / 1000.0f, -40.0f, 40.0f);
+  lastMs = now;
+  int corr = K_HEADING * err + trim;           // steering grows with the error, plus the learned motor difference
+  setMotors(DRIVE_SPEED - corr, DRIVE_SPEED + corr);   // one side slower, the other faster: curve toward the target
+}
+
+// Turn in place until the heading is within tol of targetAngle
+void turnTo(float targetAngle, float tol) {
+  // Turn in bursts: turn for the time most of the error should take, stop, look, repeat.
+  // (Turning until the camera says "done" overshoots, because the position is up to ~0.5 s old.)
+  // While the turning speed is a guess: 80% of the error, bursts up to 1.5 s.
+  // Once it has been measured: 95% and up to 3 s, so most turns take one burst.
+  look();
+  for (int burst = 0; burst < 12; burst++) {   // at most 12 bursts, so it can never swing back and forth forever
+    float err = angleDiff(targetAngle, theta);
+    if (fabs(err) < tol) break;
+    float ms = fabs(err) / turnRate * (turnKnown ? 950 : 800);   // burst time (ms)
+    ms = constrain(ms, 30.0f, turnKnown ? 3000.0f : 1500.0f);
+    float before = theta;
+    if (err > 0) setMotors(-TURN_SPEED, TURN_SPEED);   // left side back, right side forward: turn left (CCW)
+    else         setMotors(TURN_SPEED, -TURN_SPEED);   // left side forward, right side back: turn right (CW)
+    delay((unsigned long)ms);
+    look();
+    // Learn how fast this OTV really turns, so the next burst is the right length.
+    // Once known, tiny bursts are not used to learn (the wheels barely get going in them).
+    float turned = fabs(angleDiff(theta, before));
+    if (!turnKnown || turned > 0.2) turnRate = constrain((turnRate + turned / (ms / 1000)) / 2, 0.2f, 4.0f);
+    if (turned > 0.3) turnKnown = true;         // a real turn was measured: trust turnRate from now on
+  }
+}
+
+// Stop, then wait until the camera position shows where we stopped (it updates only every ~250 ms).
+// If the OTV hasn't moved since the last look, the position is already fresh: no need to wait again.
+void look() {
+  stopMotors();
+  if (moved) delay(SETTLE_MS);
+  moved = false;
+  while (!readPose()) {}
+}
+
+// Drive straight about dist m in one short burst (negative = backward), then stop and look
+void nudge(float dist) {
+  float ms = fabs(dist) / driveRate * 1000;     // burst time (ms)
+  ms = constrain(ms, 80.0f, 1500.0f);
+  float x0 = x, y0 = y;
+  int dir = (dist >= 0) ? 1 : -1;
+  setMotors(dir * (DRIVE_SPEED - (int)trim), dir * (DRIVE_SPEED + (int)trim));   // straight, with the learned motor difference
+  delay((unsigned long)ms);
+  look();
+  // Learn how fast this OTV really drives, so the next nudge is the right length
+  float measured = sqrt((x - x0) * (x - x0) + (y - y0) * (y - y0)) / (ms / 1000);
+  driveRate = constrain((driveRate + measured) / 2, 0.03f, 0.5f);
+}
+
+// Read x, y, theta from the Vision System.
+// If the marker is not visible the values are not valid (the page shows -1), so stop and return false.
+bool readPose() {
+  if (!Enes100.isVisible()) {
+    stopMotors();
+    delay(50);
+    return false;
+  }
+  readCenter();
+  return true;
+}
+
+// The Vision System gives the marker's position. Move it forward by MARKER_BACK along the heading
+// to get the OTV center, which is what all the distances in this program are measured from.
+void readCenter() {
+  theta = Enes100.getTheta();
+  x = Enes100.getX() + MARKER_BACK * cos(theta);
+  y = Enes100.getY() + MARKER_BACK * sin(theta);
+}
+
+// target - current, wrapped to -PI..PI so the OTV always turns the short way
+// (example: from 3.0 to -3.0 rad gives +0.28, not -6.0)
+float angleDiff(float target, float current) {
+  float d = target - current;
+  while (d > PI)  d -= 2 * PI;
+  while (d < -PI) d += 2 * PI;
+  return d;
+}
+
+// Set each side's speed from -255 to 255 (negative = backward).
+// Direction pins: IN1/IN3 HIGH + IN2/IN4 LOW = forward. Speed: PWM on ENA/ENB.
+void setMotors(int left, int right) {
+  if (left != 0 || right != 0) moved = true;   // the next look() has to wait for a fresh position
+  left = constrain(left, -255, 255);
+  right = constrain(right, -255, 255);
+
+  digitalWrite(L_IN3, left >= 0 ? HIGH : LOW);    // left direction
+  digitalWrite(L_IN4, left >= 0 ? LOW : HIGH);
+  analogWrite(L_EN, abs(left));                   // left speed
+
+  digitalWrite(R_IN1, right >= 0 ? HIGH : LOW);   // right direction
+  digitalWrite(R_IN2, right >= 0 ? LOW : HIGH);
+  analogWrite(R_EN, abs(right));                  // right speed
+}
+
+// Stop both sides (speed 0)
+void stopMotors() {
+  analogWrite(L_EN, 0);
+  analogWrite(R_EN, 0);
+}
