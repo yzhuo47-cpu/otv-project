@@ -27,7 +27,7 @@ const float FRONT      = 0.10;   // OTV center to the front of the ultrasonic se
 const float MISSION_X        = 0.5;    // x of both spots
 const float MISSION_Y_TOP    = 1.5;    // spot A
 const float MISSION_Y_BOTTOM = 0.5;    // spot B
-const float PARK_SIDE        = 0.26;   // parked: the site center is 26 cm to the OTV's right ...
+const float PARK_SIDE        = 0.24;   // parked: the site center is 26 cm to the OTV's right ...
 const float PARK_BACK        = 0.075;  // ... and 7.5 cm behind the OTV center
 const float PARK_MID = 0.15;     // stop this far before the parking spot and face it again (last part)
 const float START_X_TOL = 0.15;           // use the start x as the site's x if the camera puts it within 15 cm of x = 0.5
@@ -56,7 +56,7 @@ const float MIN_SCAN_CM = 25;    // at the scan point a box ahead must be at lea
 const float CLEAR_CM = 60;       // gap check: column 2 is ~20 cm ahead if blocked; nothing within 60 cm = lane open
 const int REPORT_MS = 500;       // print the ultrasonic reading on the Vision System page at most this often
 const int PING_GAP_MS = 60;      // minimum time between two ultrasonic readings (HC-SR04 datasheet)
-const float SAFETY_CM = 12;      // backup emergency stop: something this close ahead -> stop and wait (max ~15: column 2 is ~20 cm ahead at the lane change)
+const float SAFETY_CM = 15;      // backup emergency stop: something this close ahead -> stop and wait (max ~15: column 2 is ~20 cm ahead at the lane change)
 
 // ===== Limbo and goal zone (Nav3; m, from Arena Details) =====
 const float LIMBO_Y   = 1.5;    // center of the limbo opening (22 cm side walls leave y = 1.22 to 1.78)
